@@ -1,0 +1,22 @@
+# Python/cache
+__pycache__/
+*.py[cod]
+
+# Local web/runtime output
+web_runs/
+web_server.*.log
+*.log
+
+# Generated review packs, backups, and validation runs
+A001_A100_images_annotations_20260614/
+agent_acceptance_qwen35b_B001/
+B001_manual_review/
+B_validation_qwen35b_20260614*/
+backup_generated_xml*/
+backup_xml*/
+manual_review_pack*/
+repair_*/
+review_*/
+
+# Large generated visual artifacts
+manual_review_after_apply_*.jpg

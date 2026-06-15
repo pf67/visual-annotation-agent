@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>视觉标注控制台</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">LOCAL VLM ANNOTATION</p>
+        <h1>视觉标注控制台</h1>
+      </div>
+      <div class="server-pill" id="serverState">
+        <span class="dot"></span>
+        <span>连接中</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <form id="jobForm" class="panel config-panel">
+        <section class="section-head">
+          <div>
+            <h2>任务配置</h2>
+            <p>模型、图片来源、参考图和输出位置</p>
+          </div>
+          <button class="primary" type="submit">开始处理</button>
+        </section>
+
+        <div class="form-grid model-grid">
+          <label class="field span-2">
+            <span>多模态分析地址</span>
+            <div class="input-action">
+              <input id="endpointInput" name="endpoint" value="http://127.0.0.1:28081/v1/chat/completions" autocomplete="off" />
+              <button id="detectModelsBtn" class="ghost" type="button">检测模型</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>模型名称</span>
+            <input id="modelInput" name="model" list="modelOptions" value="Qwen3.6-35B-A3B-APEX-I-Compact.gguf" autocomplete="off" />
+            <datalist id="modelOptions"></datalist>
+          </label>
+          <label class="field compact">
+            <span>超时秒数</span>
+            <input name="timeout" type="number" min="5" value="75" />
+          </label>
+          <p id="modelStatus" class="field-status span-3">填写地址后会自动检测可用模型。</p>
+        </div>
+
+        <div class="mode-row" role="radiogroup" aria-label="输入模式">
+          <label>
+            <input type="radio" name="sourceMode" value="single" checked />
+            <span>单图处理</span>
+          </label>
+          <label>
+            <input type="radio" name="sourceMode" value="folder" />
+            <span>批量文件夹</span>
+          </label>
+        </div>
+
+        <div class="form-grid source-single">
+          <label class="field span-2">
+            <span>单图路径</span>
+            <input name="imagePath" placeholder="C:\Users\pf67\Documents\画面\...\B001.png" autocomplete="off" />
+          </label>
+          <label class="field file-field">
+            <span>或上传单图</span>
+            <input name="sourceUpload" type="file" accept="image/*" />
+          </label>
+        </div>
+
+        <div class="form-grid source-folder hidden">
+          <label class="field span-3">
+            <span>图片文件夹路径</span>
+            <input name="imageDir" placeholder="C:\Users\pf67\Documents\画面\...\B_coastal_ground_tanks_variants" autocomplete="off" />
+          </label>
+        </div>
+
+        <div class="form-grid">
+          <label class="field span-2">
+            <span>参考图路径</span>
+            <textarea name="referenceImagePaths" rows="3" placeholder="每行一张参考图路径，可留空"></textarea>
+          </label>
+          <label class="field file-field">
+            <span>上传参考图</span>
+            <input name="referenceUploads" type="file" accept="image/*" multiple />
+          </label>
+          <label class="field span-2">
+            <span>参考图文件夹</span>
+            <input name="referenceImageDir" placeholder="可选：包含多张参考图的文件夹" autocomplete="off" />
+          </label>
+          <label class="field compact">
+            <span>最多参考图</span>
+            <input name="maxReferenceImages" type="number" min="0" value="6" />
+          </label>
+        </div>
+
+        <div class="form-grid">
+          <label class="field span-2">
+            <span>图片/复核输出路径</span>
+            <input name="outputImageDir" placeholder="留空则写入 web_runs 下的任务目录" autocomplete="off" />
+          </label>
+          <label class="field span-2">
+            <span>XML 输出路径</span>
+            <input name="outputXmlDir" placeholder="留空则写入 web_runs 下的任务目录" autocomplete="off" />
+          </label>
+        </div>
+
+        <details class="advanced" open>
+          <summary>处理参数</summary>
+          <div class="form-grid">
+            <label class="field span-2">
+              <span>场景提示</span>
+              <textarea name="sceneHint" rows="2">Coastal UAV view. Accept only visible tanks or armored tracked vehicles on land when the marked rectangle covers the vehicle body itself; reject sea, waves, surf line, beach texture, roads, smoke, shadows, tracks, and nearby-but-outside vehicles.</textarea>
+            </label>
+            <label class="field">
+              <span>目标描述</span>
+              <input name="targetDescription" value="tank or armored tracked vehicle on land" />
+            </label>
+            <label class="field">
+              <span>排除描述</span>
+              <input name="negativeDescription" value="roads, road intersections, beach marks, waves, tree lines, shadows, smoke, terrain texture, sensor artifacts, or unidentifiable blobs" />
+            </label>
+            <label class="field compact">
+              <span>候选数</span>
+              <input name="maxCandidates" type="number" min="1" value="40" />
+            </label>
+            <label class="field compact">
+              <span>候选池</span>
+              <input name="candidatePool" type="number" min="0" value="180" />
+            </label>
+            <label class="field compact">
+              <span>最少目标</span>
+              <input name="minObjects" type="number" min="0" value="1" />
+            </label>
+            <label class="field compact">
+              <span>最多目标</span>
+              <input name="maxObjects" type="number" min="1" value="2" />
+            </label>
+            <label class="field compact">
+              <span>置信度</span>
+              <input name="minConfidence" type="number" min="0" max="1" step="0.01" value="0.70" />
+            </label>
+            <label class="field compact">
+              <span>框缩放</span>
+              <input name="candidateScale" type="number" min="0.5" max="3" step="0.01" value="1.15" />
+            </label>
+          </div>
+          <div class="toggle-grid">
+            <label><input type="checkbox" name="coastalLandPrior" checked />海岸陆地先验</label>
+            <label><input type="checkbox" name="darkLandCandidates" checked />暗色小目标候选</label>
+            <label><input type="checkbox" name="tileProposals" />Tile 提议增强</label>
+            <label class="tile-number">Tile 调用 <input name="maxTileCalls" type="number" min="1" value="12" /></label>
+            <label class="tile-number">Tile 候选 <input name="maxTileProposals" type="number" min="1" value="24" /></label>
+          </div>
+        </details>
+      </form>
+
+      <aside class="panel run-panel">
+        <section class="section-head">
+          <div>
+            <h2>观察区</h2>
+            <p id="jobLabel">未启动任务</p>
+          </div>
+          <button class="ghost" type="button" id="refreshBtn">刷新</button>
+        </section>
+
+        <div class="meters">
+          <div>
+            <span>状态</span>
+            <strong id="statusText">idle</strong>
+          </div>
+          <div>
+            <span>已验证</span>
+            <strong id="validationCount">0</strong>
+          </div>
+          <div>
+            <span>非空 XML</span>
+            <strong id="nonemptyCount">0</strong>
+          </div>
+          <div>
+            <span>坏框</span>
+            <strong id="badCount">0</strong>
+          </div>
+        </div>
+
+        <section class="inspector-section">
+          <div class="inspector-title">
+            <span>输入预览</span>
+            <small id="previewHint">等待选择图片</small>
+          </div>
+          <div id="sourcePreview" class="preview-grid single-preview"></div>
+          <div id="referencePreview" class="preview-grid reference-preview"></div>
+        </section>
+
+        <section class="inspector-section result-section">
+          <div class="inspector-title result-head">
+            <span>最终框位</span>
+            <select id="resultSelect" aria-label="选择结果图片"></select>
+          </div>
+          <p id="resultSummary" class="mini-note">任务完成后会在这里展示标注框位置，不展示 XML 原文。</p>
+          <div id="resultViewer" class="annotation-viewer"></div>
+        </section>
+
+        <section class="inspector-section">
+          <div class="inspector-title">
+            <span>处理过程</span>
+            <small id="progressSummary">暂无进度</small>
+          </div>
+          <div id="progressList" class="progress-list"></div>
+        </section>
+
+        <div class="path-list">
+          <label>复核输出 <output id="reviewDir">-</output></label>
+          <label>XML 目录 <output id="xmlDir">-</output></label>
+        </div>
+
+        <details class="log-details">
+          <summary>运行日志</summary>
+          <div class="log-wrap">
+            <div class="log-title">stdout</div>
+            <pre id="stdoutLog"></pre>
+          </div>
+          <div class="log-wrap compact-log">
+            <div class="log-title">stderr</div>
+            <pre id="stderrLog"></pre>
+          </div>
+        </details>
+      </aside>
+    </main>
+
+    <section class="history panel">
+      <div class="section-head">
+        <div>
+          <h2>任务记录</h2>
+          <p>当前服务进程内的任务</p>
+        </div>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </section>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
