@@ -29,9 +29,28 @@ from xml.etree import ElementTree as ET
 WORKSPACE = Path(__file__).resolve().parent
 WEB_DIR = WORKSPACE / "web"
 RUNS_DIR = WORKSPACE / "web_runs"
+PICKER_STATE_PATH = RUNS_DIR / "picker_state.json"
 AGENT_SCRIPT = WORKSPACE / "visual_annotation_agent.py"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
 JOBS: dict[str, dict[str, object]] = {}
+DEFAULT_SAM31_MODEL_PATH = Path(r"G:\AI\llama-server\models\sam3.1-onnx-fp16")
+DEFAULT_SAM31_TOKENIZER_PATH = Path(r"G:\AI\llama-server\models\sam3-nvfp4")
+SAM31_ONNX_FILES = (
+    "sam31_image_encoder.onnx",
+    "sam31_text_encoder.onnx",
+    "sam31_grounding_decoder.onnx",
+)
+SAM31_OPTIONAL_ONNX_FILES = (
+    "sam31_grounding_decoder_with_reference.onnx",
+    "sam31_reference_feature_encoder.onnx",
+    "sam31_box_decoder.onnx",
+    "sam31_point_decoder.onnx",
+)
+SAM31_TOKENIZER_FILES = (
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.json",
+)
 
 
 def json_bytes(data: object, status: int = 200) -> tuple[int, bytes, str]:
@@ -65,6 +84,74 @@ def split_path_list(value: str | None) -> list[Path]:
         if path is not None:
             paths.append(path)
     return paths
+
+
+def read_picker_state() -> dict[str, str]:
+    if not PICKER_STATE_PATH.exists():
+        return {}
+    try:
+        data = json.loads(PICKER_STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return {str(key): str(value) for key, value in data.items() if value}
+
+
+def write_picker_state(state: dict[str, str]) -> None:
+    PICKER_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    PICKER_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def pick_image_files(kind: str, multiple: bool) -> dict[str, object]:
+    if kind not in {"source", "reference"}:
+        raise ValueError("kind must be source or reference")
+    state_key = f"{kind}_upload_dir"
+    state = read_picker_state()
+    initial_dir = state.get(state_key) or str(Path.home() / "Documents")
+    script = r"""
+import json
+import sys
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog
+
+cfg = json.loads(sys.stdin.read())
+root = tk.Tk()
+root.withdraw()
+root.attributes("-topmost", True)
+filetypes = [
+    ("Image files", "*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff"),
+    ("All files", "*.*"),
+]
+initialdir = cfg.get("initialdir") or str(Path.home() / "Documents")
+title = cfg.get("title") or "Select image"
+if cfg.get("multiple"):
+    paths = list(filedialog.askopenfilenames(title=title, initialdir=initialdir, filetypes=filetypes))
+else:
+    path = filedialog.askopenfilename(title=title, initialdir=initialdir, filetypes=filetypes)
+    paths = [path] if path else []
+root.destroy()
+print(json.dumps({"paths": paths}, ensure_ascii=False))
+"""
+    title = "选择单图" if kind == "source" else "选择参考图"
+    payload = json.dumps({"initialdir": initial_dir, "multiple": multiple, "title": title}, ensure_ascii=False)
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        input=payload,
+        text=True,
+        capture_output=True,
+        cwd=str(WORKSPACE),
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "file picker failed")
+    try:
+        picked = json.loads(result.stdout.strip() or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"file picker returned invalid JSON: {result.stdout!r}") from exc
+    paths = [str(Path(item)) for item in picked.get("paths", []) if item]
+    if paths:
+        state[state_key] = str(Path(paths[0]).parent)
+        write_picker_state(state)
+    return {"ok": True, "kind": kind, "paths": paths, "lastDir": state.get(state_key, initial_dir)}
 
 
 def field(fields: dict[str, list[str]], name: str, default: str = "") -> str:
@@ -207,6 +294,128 @@ def probe_models(endpoint: str) -> dict[str, object]:
     return {"ok": True, "url": url, "models": models, "rawCount": len(raw_models)}
 
 
+def file_status(base: Path, names: tuple[str, ...]) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for name in names:
+        path = base / name
+        exists = path.exists()
+        rows.append(
+            {
+                "name": name,
+                "exists": exists,
+                "size": path.stat().st_size if exists and path.is_file() else 0,
+            }
+        )
+    return rows
+
+
+def inspect_sam3_config(model_path_text: str, tokenizer_path_text: str, backend: str, remote_url: str = "") -> dict[str, object]:
+    model_path = resolve_user_path(model_path_text) or DEFAULT_SAM31_MODEL_PATH
+    tokenizer_path = resolve_user_path(tokenizer_path_text) or DEFAULT_SAM31_TOKENIZER_PATH
+    backend = (backend or "auto").strip() or "auto"
+    remote_url = (remote_url or "").strip()
+
+    if backend == "remote" or remote_url:
+        issues: list[str] = []
+        if not remote_url:
+            issues.append("remote backend requires a SAM3 API URL")
+        return {
+            "ok": bool(remote_url),
+            "status": "ready" if remote_url else "error",
+            "summary": "Remote SAM3 API is configured." if remote_url else "Remote SAM3 API URL is missing.",
+            "issues": issues,
+            "modelPath": str(model_path),
+            "tokenizerPath": str(tokenizer_path),
+            "remoteUrl": remote_url,
+            "requestedBackend": backend,
+            "detectedBackend": "remote",
+            "onnxRuntime": {"providers": [], "hasCuda": False, "error": ""},
+            "files": {"required": [], "optional": [], "tokenizer": []},
+            "recommended": {
+                "sam3ModelPath": str(DEFAULT_SAM31_MODEL_PATH),
+                "sam3TokenizerPath": str(DEFAULT_SAM31_TOKENIZER_PATH),
+                "sam3Backend": "auto",
+                "sam3Device": "auto",
+                "sam3RemoteUrl": "",
+                "sam3ScoreThreshold": "0.40",
+                "sam3MaskThreshold": "0.50",
+                "sam3MaxCandidates": "80",
+                "sam3CandidateScale": "1.03",
+                "sam3MaxBoxAreaFrac": "0.08",
+            },
+        }
+
+    required = file_status(model_path, SAM31_ONNX_FILES)
+    optional = file_status(model_path, SAM31_OPTIONAL_ONNX_FILES)
+    tokenizer = file_status(tokenizer_path, SAM31_TOKENIZER_FILES)
+    required_ok = all(item["exists"] for item in required)
+    tokenizer_ok = all(item["exists"] for item in tokenizer)
+
+    providers: list[str] = []
+    ort_error = ""
+    try:
+        import onnxruntime as ort
+
+        providers = list(ort.get_available_providers())
+    except Exception as exc:
+        ort_error = f"{type(exc).__name__}: {exc}"
+
+    detected_backend = "onnx" if required_ok else backend
+    has_cuda = "CUDAExecutionProvider" in providers
+    issues: list[str] = []
+    if not model_path.exists():
+        issues.append("SAM3.1 模型路径不存在")
+    elif not required_ok:
+        issues.append("SAM3.1 ONNX 必需文件不完整")
+    if not tokenizer_path.exists():
+        issues.append("tokenizer 路径不存在")
+    elif not tokenizer_ok:
+        issues.append("tokenizer 文件不完整")
+    if ort_error:
+        issues.append("onnxruntime 不可用")
+    elif required_ok and not has_cuda:
+        issues.append("ONNX Runtime 未检测到 CUDAExecutionProvider")
+
+    status = "ready" if required_ok and tokenizer_ok and has_cuda else "warning" if required_ok and tokenizer_ok else "error"
+    summary = {
+        "ready": "SAM3.1 ONNX 已就绪，检测会走 GPU 候选框。",
+        "warning": "SAM3.1 文件可用，但 GPU provider 或部分可选项需要注意。",
+        "error": "SAM3.1 配置还不能用于 ONNX 候选框。",
+    }[status]
+    return {
+        "ok": status != "error",
+        "status": status,
+        "summary": summary,
+        "issues": issues,
+        "modelPath": str(model_path),
+        "tokenizerPath": str(tokenizer_path),
+        "requestedBackend": backend,
+        "detectedBackend": detected_backend,
+        "onnxRuntime": {
+            "providers": providers,
+            "hasCuda": has_cuda,
+            "error": ort_error,
+        },
+        "files": {
+            "required": required,
+            "optional": optional,
+            "tokenizer": tokenizer,
+        },
+        "recommended": {
+            "sam3ModelPath": str(DEFAULT_SAM31_MODEL_PATH),
+            "sam3TokenizerPath": str(DEFAULT_SAM31_TOKENIZER_PATH),
+            "sam3Backend": "auto",
+            "sam3Device": "auto",
+            "sam3RemoteUrl": "",
+            "sam3ScoreThreshold": "0.40",
+            "sam3MaskThreshold": "0.50",
+            "sam3MaxCandidates": "80",
+            "sam3CandidateScale": "1.03",
+            "sam3MaxBoxAreaFrac": "0.08",
+        },
+    }
+
+
 def image_api_url(path: Path | str | None) -> str:
     if not path:
         return ""
@@ -321,6 +530,22 @@ def load_validation_rows(path: Path, max_rows: int = 40) -> list[dict[str, objec
     return rows[-max_rows:]
 
 
+def load_jsonl_tail(path: Path, max_rows: int = 20) -> list[dict[str, object]]:
+    if not path.exists():
+        return []
+    rows: list[dict[str, object]] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows[-max_rows:]
+
+
 def job_progress(job: dict[str, object]) -> dict[str, object]:
     job_root = Path(str(job["job_root"]))
     review_dir = Path(str(job["review_dir"]))
@@ -330,9 +555,10 @@ def job_progress(job: dict[str, object]) -> dict[str, object]:
         "validationRows": load_validation_rows(review_dir / "validation.jsonl"),
         "candidateRows": read_csv_tail(
             review_dir / "candidate_checks.csv",
-            ["image", "cid", "score", "vlm_present", "vlm_confidence", "final_keep", "reason"],
+            ["image", "cid", "score", "vlm_present", "vlm_confidence", "vlm_angle", "final_keep", "reason"],
         ),
-        "finalRows": read_csv_tail(review_dir / "final_decisions.csv", ["image", "keep", "label", "xmin", "ymin", "xmax", "ymax", "note"]),
+        "sam3Rows": load_jsonl_tail(review_dir / "sam3_candidates.jsonl"),
+        "finalRows": read_csv_tail(review_dir / "final_decisions.csv", ["image", "keep", "label", "xmin", "ymin", "xmax", "ymax", "vlm_angle", "note"]),
     }
 
 
@@ -392,11 +618,12 @@ def build_command(job_id: str, fields: dict[str, list[str]], files: dict[str, li
 
     endpoint = field(fields, "endpoint", "http://127.0.0.1:28081/v1/chat/completions")
     model = field(fields, "model", "Qwen3.6-35B-A3B-APEX-I-Compact.gguf")
+    target_description = field(fields, "targetDescription", "tank")
     append_option(command, "--out-dir", review_dir)
     append_option(command, "--xml-dir", xml_dir)
     append_option(command, "--endpoint", endpoint)
     append_option(command, "--model", model)
-    append_option(command, "--target-description", field(fields, "targetDescription", "tank or armored tracked vehicle on land"))
+    append_option(command, "--target-description", target_description)
     append_option(
         command,
         "--negative-description",
@@ -410,16 +637,21 @@ def build_command(job_id: str, fields: dict[str, list[str]], files: dict[str, li
     append_option(command, "--max-candidates", field(fields, "maxCandidates", "40"))
     append_option(command, "--candidate-pool", field(fields, "candidatePool", "180"))
     append_option(command, "--min-objects", field(fields, "minObjects", "1"))
-    append_option(command, "--max-objects", field(fields, "maxObjects", "2"))
+    append_option(command, "--max-objects", field(fields, "maxObjects", "5"))
     append_option(command, "--min-confidence", field(fields, "minConfidence", "0.70"))
     append_option(command, "--candidate-scale", field(fields, "candidateScale", "1.15"))
     append_option(command, "--timeout", field(fields, "timeout", "75"))
     append_option(command, "--max-tokens", field(fields, "maxTokens", "180"))
+    if flag(fields, "angleLabels"):
+        command.append("--angle-labels")
+        append_option(command, "--angle-vertical", field(fields, "angleVertical", "60"))
 
     reference_paths = split_path_list(field(fields, "referenceImagePaths"))
     reference_paths.extend(files.get("referenceUploads", []))
+    accepted_reference_paths: list[Path] = []
     for ref in reference_paths:
         if ref.exists() and ref.suffix.lower() in IMAGE_EXTS:
+            accepted_reference_paths.append(ref)
             command.extend(["--reference-image", str(ref)])
     reference_dir = resolve_user_path(field(fields, "referenceImageDir"))
     if reference_dir is not None:
@@ -430,6 +662,21 @@ def build_command(job_id: str, fields: dict[str, list[str]], files: dict[str, li
         command.append("--coastal-land-prior")
     if flag(fields, "darkLandCandidates"):
         command.append("--dark-land-candidates")
+    if flag(fields, "sam3Candidates"):
+        command.append("--sam3-candidates")
+        append_option(command, "--sam3-model-path", field(fields, "sam3ModelPath", r"G:\AI\llama-server\models\sam3.1-onnx-fp16"))
+        append_option(command, "--sam3-tokenizer-path", field(fields, "sam3TokenizerPath", r"G:\AI\llama-server\models\sam3-nvfp4"))
+        append_option(command, "--sam3-backend", field(fields, "sam3Backend", "auto"))
+        append_option(command, "--sam3-remote-url", field(fields, "sam3RemoteUrl"))
+        append_option(command, "--sam3-prompt", field(fields, "sam3Prompt"))
+        append_option(command, "--sam3-score-threshold", field(fields, "sam3ScoreThreshold", "0.40"))
+        append_option(command, "--sam3-mask-threshold", field(fields, "sam3MaskThreshold", "0.50"))
+        append_option(command, "--sam3-max-candidates", field(fields, "sam3MaxCandidates", "80"))
+        append_option(command, "--sam3-candidate-scale", field(fields, "sam3CandidateScale", "1.03"))
+        append_option(command, "--sam3-max-box-area-frac", field(fields, "sam3MaxBoxAreaFrac", "0.08"))
+        append_option(command, "--sam3-device", field(fields, "sam3Device", "auto"))
+        if flag(fields, "sam3AllowDownload"):
+            command.append("--sam3-allow-download")
     if flag(fields, "tileProposals"):
         command.append("--vlm-tile-proposals")
         append_option(command, "--max-tile-calls", field(fields, "maxTileCalls", "12"))
@@ -443,6 +690,9 @@ def build_command(job_id: str, fields: dict[str, list[str]], files: dict[str, li
         "job_root": str(job_root),
         "endpoint": endpoint,
         "model": model,
+        "target_description": target_description,
+        "reference_paths": [str(path) for path in accepted_reference_paths],
+        "reference_dir": str(reference_dir) if reference_dir else "",
         "source_path": str(source_path) if source_path else "",
         "source_dir": str(source_dir) if source_dir else "",
     }
@@ -509,6 +759,9 @@ def job_status(job_id: str) -> dict[str, object]:
         "command": job.get("command_display"),
         "endpoint": job.get("endpoint"),
         "model": job.get("model"),
+        "targetDescription": job.get("target_description"),
+        "referencePaths": job.get("reference_paths", []),
+        "referenceDir": job.get("reference_dir", ""),
         "sourcePath": job.get("source_path"),
         "sourceDir": job.get("source_dir"),
         "progress": job_progress(job),
@@ -536,12 +789,31 @@ class AnnotationHandler(BaseHTTPRequestHandler):
                 status, payload, ctype = json_bytes({"ok": True, "workspace": str(WORKSPACE), "python": sys.executable})
                 self.send_payload(status, payload, ctype)
                 return
+            if path == "/api/pick-image":
+                try:
+                    kind = (query.get("kind") or ["source"])[-1]
+                    multiple = (query.get("multiple") or ["0"])[-1].lower() in {"1", "true", "yes", "on"}
+                    status, payload, ctype = json_bytes(pick_image_files(kind, multiple))
+                except Exception as exc:
+                    status, payload, ctype = json_bytes({"ok": False, "error": str(exc)}, 500)
+                self.send_payload(status, payload, ctype)
+                return
             if path == "/api/models":
                 try:
                     payload = probe_models((query.get("endpoint") or [""])[-1])
                     status, data, ctype = json_bytes(payload)
                 except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
                     status, data, ctype = json_bytes({"ok": False, "error": str(exc)}, 502)
+                self.send_payload(status, data, ctype)
+                return
+            if path == "/api/sam3-config":
+                payload = inspect_sam3_config(
+                    (query.get("modelPath") or [""])[-1],
+                    (query.get("tokenizerPath") or [""])[-1],
+                    (query.get("backend") or ["auto"])[-1],
+                    (query.get("remoteUrl") or [""])[-1],
+                )
+                status, data, ctype = json_bytes(payload)
                 self.send_payload(status, data, ctype)
                 return
             if path == "/api/image":
@@ -633,6 +905,9 @@ class AnnotationHandler(BaseHTTPRequestHandler):
                 "mode": built["mode"],
                 "endpoint": built["endpoint"],
                 "model": built["model"],
+                "target_description": built["target_description"],
+                "reference_paths": built["reference_paths"],
+                "reference_dir": built["reference_dir"],
                 "source_path": built["source_path"],
                 "source_dir": built["source_dir"],
                 "command_display": command_display,

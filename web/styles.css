@@ -230,6 +230,32 @@ input[type="file"] {
   padding: 7px;
 }
 
+.native-file-input {
+  display: none;
+}
+
+.file-button {
+  width: 100%;
+  min-height: 38px;
+  background: #fff;
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+.file-button:hover {
+  color: #fff;
+}
+
+.upload-memory {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .compact input {
   max-width: 150px;
 }
@@ -285,7 +311,7 @@ input[type="file"] {
 
 .toggle-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -310,6 +336,134 @@ input[type="file"] {
   width: 76px;
   min-height: 30px;
   margin-left: auto;
+}
+
+.sam3-panel {
+  margin-top: 12px;
+  border-top: 1px dashed var(--line);
+  padding-top: 12px;
+}
+
+.sam3-config-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 48px;
+  border: 1px solid var(--line);
+  background: #fff;
+  padding: 10px;
+}
+
+.sam3-config-bar strong {
+  display: block;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+#sam3ConfigStatus {
+  display: inline-block;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.sam3-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.sam3-actions button {
+  min-height: 32px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.sam3-report {
+  display: none;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-top: 0;
+  background: rgba(255, 255, 255, 0.72);
+  padding: 10px;
+}
+
+.sam3-report.is-visible {
+  display: grid;
+}
+
+.sam3-report.is-ready {
+  border-left: 3px solid var(--accent);
+}
+
+.sam3-report.is-warning {
+  border-left: 3px solid var(--accent-2);
+}
+
+.sam3-report.is-error {
+  border-left: 3px solid var(--danger);
+}
+
+.sam3-report .sam3-summary {
+  grid-column: 1 / -1;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.sam3-check {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  border-left: 2px solid var(--line);
+  background: #fff;
+  padding: 7px 8px;
+}
+
+.sam3-check.is-ok {
+  border-left-color: var(--accent);
+}
+
+.sam3-check.is-bad {
+  border-left-color: var(--danger);
+}
+
+.sam3-check strong {
+  overflow: hidden;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sam3-check span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.sam3-grid {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 0;
+}
+
+.checkbox-field > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  border: 1px solid var(--line);
+  background: #fff;
+  padding: 0 10px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.checkbox-field input[type="checkbox"] {
+  width: 16px;
+  min-height: 16px;
 }
 
 .meters {
@@ -623,6 +777,10 @@ pre {
   .toggle-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .sam3-report {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 760px) {
@@ -666,7 +824,14 @@ pre {
   }
 
   .toggle-grid,
+  .sam3-config-bar,
+  .sam3-report,
   .history-item {
+    grid-template-columns: 1fr;
+  }
+
+  .sam3-actions {
+    display: grid;
     grid-template-columns: 1fr;
   }
 }

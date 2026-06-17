@@ -17,18 +17,49 @@ const modelInput = document.querySelector("#modelInput");
 const modelOptions = document.querySelector("#modelOptions");
 const modelStatus = document.querySelector("#modelStatus");
 const detectModelsBtn = document.querySelector("#detectModelsBtn");
+const sam3PresetBtn = document.querySelector("#sam3PresetBtn");
+const sam3DetectBtn = document.querySelector("#sam3DetectBtn");
+const sam3ConfigStatus = document.querySelector("#sam3ConfigStatus");
+const sam3ConfigReport = document.querySelector("#sam3ConfigReport");
+const sourceUploadBtn = document.querySelector("#sourceUploadBtn");
+const referenceUploadBtn = document.querySelector("#referenceUploadBtn");
 const sourcePreview = document.querySelector("#sourcePreview");
 const referencePreview = document.querySelector("#referencePreview");
 const previewHint = document.querySelector("#previewHint");
+const sourceUploadMemory = document.querySelector("#sourceUploadMemory");
+const referenceUploadMemory = document.querySelector("#referenceUploadMemory");
 const resultSelect = document.querySelector("#resultSelect");
 const resultSummary = document.querySelector("#resultSummary");
 const resultViewer = document.querySelector("#resultViewer");
 const progressList = document.querySelector("#progressList");
 const progressSummary = document.querySelector("#progressSummary");
 
+const MEMORY_KEYS = {
+  sourceImagePath: "visualAnnotation.source.imagePath",
+  sourceImageDir: "visualAnnotation.source.imageDir",
+  sourceUploadNames: "visualAnnotation.source.uploadNames",
+  referenceImagePaths: "visualAnnotation.reference.imagePaths",
+  referenceImageDir: "visualAnnotation.reference.imageDir",
+  referenceUploadNames: "visualAnnotation.reference.uploadNames",
+};
+
+const SAM31_PRESET = {
+  sam3ModelPath: "G:\\AI\\llama-server\\models\\sam3.1-onnx-fp16",
+  sam3TokenizerPath: "G:\\AI\\llama-server\\models\\sam3-nvfp4",
+  sam3Backend: "auto",
+  sam3Device: "auto",
+  sam3RemoteUrl: "",
+  sam3ScoreThreshold: "0.40",
+  sam3MaskThreshold: "0.50",
+  sam3MaxCandidates: "80",
+  sam3CandidateScale: "1.03",
+  sam3MaxBoxAreaFrac: "0.08",
+};
+
 let activeJobId = null;
 let pollTimer = null;
 let modelProbeTimer = null;
+let sam3ProbeTimer = null;
 let previewTimer = null;
 let currentResultKey = "";
 let sourceUploadUrl = "";
@@ -43,6 +74,105 @@ function setServerState(ok, text) {
 
 function imageUrlForPath(path) {
   return `/api/image?path=${encodeURIComponent(path)}`;
+}
+
+function readMemory(key, fallback = "") {
+  try {
+    return window.localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeMemory(key, value) {
+  try {
+    if (value) {
+      window.localStorage.setItem(key, value);
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Local storage can be disabled; uploads still work without persistence.
+  }
+}
+
+function fileNames(files) {
+  return Array.from(files || []).map((file) => file.name).filter(Boolean);
+}
+
+function setUploadMemoryText(node, names, emptyText) {
+  if (!node) return;
+  node.textContent = names.length ? `上次选择：${names.join("、")}` : emptyText;
+}
+
+function readNameMemory(key) {
+  try {
+    const parsed = JSON.parse(readMemory(key, "[]"));
+    return Array.isArray(parsed) ? parsed.filter(Boolean).map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberPathField(name, key) {
+  const value = String(form.elements[name].value || "").trim();
+  writeMemory(key, value);
+}
+
+function restorePathMemories() {
+  const fields = [
+    ["imagePath", MEMORY_KEYS.sourceImagePath],
+    ["imageDir", MEMORY_KEYS.sourceImageDir],
+    ["referenceImagePaths", MEMORY_KEYS.referenceImagePaths],
+    ["referenceImageDir", MEMORY_KEYS.referenceImageDir],
+  ];
+  for (const [name, key] of fields) {
+    const value = readMemory(key);
+    if (value && !form.elements[name].value) {
+      form.elements[name].value = value;
+    }
+  }
+  setUploadMemoryText(sourceUploadMemory, readNameMemory(MEMORY_KEYS.sourceUploadNames), "未选择单图");
+  setUploadMemoryText(referenceUploadMemory, readNameMemory(MEMORY_KEYS.referenceUploadNames), "未选择参考图");
+}
+
+function rememberUploadNames(input, key, node, emptyText) {
+  const names = fileNames(input.files);
+  writeMemory(key, JSON.stringify(names));
+  setUploadMemoryText(node, names, emptyText);
+}
+
+async function chooseFilesWithSeparateMemory(options) {
+  const button = options.kind === "source" ? sourceUploadBtn : referenceUploadBtn;
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = "选择中...";
+  try {
+    const data = await fetchJson(`/api/pick-image?kind=${encodeURIComponent(options.kind)}&multiple=${options.multiple ? "1" : "0"}`);
+    const paths = data.paths || [];
+    if (!paths.length) return;
+    if (options.kind === "source") {
+      form.elements.sourceUpload.value = "";
+      form.elements.imagePath.value = paths[0];
+      rememberPathField("imagePath", MEMORY_KEYS.sourceImagePath);
+      setUploadMemoryText(sourceUploadMemory, [trimName(paths[0])], "未选择单图");
+      writeMemory(MEMORY_KEYS.sourceUploadNames, JSON.stringify([trimName(paths[0])]));
+    } else {
+      form.elements.referenceUploads.value = "";
+      form.elements.referenceImagePaths.value = paths.join("\n");
+      rememberPathField("referenceImagePaths", MEMORY_KEYS.referenceImagePaths);
+      const names = paths.map((path) => trimName(path));
+      setUploadMemoryText(referenceUploadMemory, names, "未选择参考图");
+      writeMemory(MEMORY_KEYS.referenceUploadNames, JSON.stringify(names));
+    }
+    updatePreviews();
+  } catch (error) {
+    const node = options.kind === "source" ? sourceUploadMemory : referenceUploadMemory;
+    node.textContent = `选择失败：${error.message || error}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+  }
 }
 
 function debouncePreview() {
@@ -206,6 +336,101 @@ async function detectModels() {
   }
 }
 
+function formatBytes(value) {
+  const size = Number(value || 0);
+  if (!size) return "missing";
+  if (size > 1024 * 1024 * 1024) return `${(size / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  if (size > 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`;
+  if (size > 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${size} B`;
+}
+
+function countExisting(files) {
+  return (files || []).filter((item) => item.exists).length;
+}
+
+function addSam3Check(label, ok, meta) {
+  const item = document.createElement("div");
+  item.className = `sam3-check ${ok ? "is-ok" : "is-bad"}`;
+  const strong = document.createElement("strong");
+  strong.textContent = label;
+  const span = document.createElement("span");
+  span.textContent = meta || "";
+  item.append(strong, span);
+  sam3ConfigReport.appendChild(item);
+}
+
+function renderSam3Config(data) {
+  const status = data.status || "error";
+  sam3ConfigStatus.textContent = data.summary || "SAM3.1 配置未检测";
+  sam3ConfigStatus.className = `sam3-status is-${status}`;
+  sam3ConfigReport.className = `sam3-report is-visible is-${status}`;
+  clearNode(sam3ConfigReport);
+
+  const summary = document.createElement("div");
+  summary.className = "sam3-summary";
+  const issues = Array.isArray(data.issues) && data.issues.length ? ` · ${data.issues.join("；")}` : "";
+  summary.textContent = `${data.summary || "SAM3.1 配置检测完成"}${issues}`;
+  sam3ConfigReport.appendChild(summary);
+
+  const files = data.files || {};
+  const required = files.required || [];
+  const tokenizer = files.tokenizer || [];
+  const optional = files.optional || [];
+  const runtime = data.onnxRuntime || {};
+  const providers = runtime.providers || [];
+  addSam3Check("ONNX 必需文件", required.length > 0 && countExisting(required) === required.length, `${countExisting(required)}/${required.length}`);
+  addSam3Check("Tokenizer", tokenizer.length > 0 && countExisting(tokenizer) === tokenizer.length, `${countExisting(tokenizer)}/${tokenizer.length}`);
+  addSam3Check("CUDA Provider", !!runtime.hasCuda, providers.length ? providers.join(" / ") : runtime.error || "未检测到 provider");
+  addSam3Check("可选 ONNX 图", optional.length > 0 && countExisting(optional) > 0, `${countExisting(optional)}/${optional.length}`);
+  addSam3Check("当前后端", data.detectedBackend === "onnx", data.detectedBackend || data.requestedBackend || "auto");
+  const largest = required.concat(optional).filter((item) => item.exists).sort((a, b) => Number(b.size || 0) - Number(a.size || 0))[0];
+  addSam3Check("最大权重文件", !!largest, largest ? `${largest.name} · ${formatBytes(largest.size)}` : "未找到");
+}
+
+function applySam31Preset() {
+  for (const [name, value] of Object.entries(SAM31_PRESET)) {
+    if (form.elements[name]) form.elements[name].value = value;
+  }
+  if (form.elements.sam3Candidates) form.elements.sam3Candidates.checked = true;
+  if (form.elements.targetDescription && !String(form.elements.targetDescription.value || "").trim()) {
+    form.elements.targetDescription.value = "tank";
+  }
+  detectSam3Config();
+}
+
+function scheduleSam3Probe() {
+  window.clearTimeout(sam3ProbeTimer);
+  sam3ConfigStatus.textContent = "等待检测 SAM3.1 配置...";
+  sam3ProbeTimer = window.setTimeout(detectSam3Config, 700);
+}
+
+async function detectSam3Config() {
+  if (!sam3DetectBtn) return;
+  const params = new URLSearchParams({
+    modelPath: form.elements.sam3ModelPath?.value || "",
+    tokenizerPath: form.elements.sam3TokenizerPath?.value || "",
+    backend: form.elements.sam3Backend?.value || "auto",
+    remoteUrl: form.elements.sam3RemoteUrl?.value || "",
+  });
+  sam3DetectBtn.disabled = true;
+  sam3ConfigStatus.textContent = "正在检测 SAM3.1...";
+  try {
+    const data = await fetchJson(`/api/sam3-config?${params.toString()}`);
+    renderSam3Config(data);
+  } catch (error) {
+    renderSam3Config({
+      status: "error",
+      summary: `SAM3.1 检测失败：${error.message || error}`,
+      issues: [],
+      files: {},
+      onnxRuntime: {},
+    });
+  } finally {
+    sam3DetectBtn.disabled = false;
+  }
+}
+
 function renderJob(job) {
   activeJobId = job.id;
   jobs.set(job.id, job);
@@ -261,15 +486,25 @@ function renderProgress(job) {
   const progress = job.progress || {};
   const validations = progress.validationRows || [];
   const candidates = progress.candidateRows || [];
+  const sam3Rows = progress.sam3Rows || [];
   const lines = progress.stdoutLines || [];
   clearNode(progressList);
-  progressSummary.textContent = `${validations.length} 条验证 · ${candidates.length} 条候选`;
+  progressSummary.textContent = `${validations.length} 条验证 · ${candidates.length} 条复核候选 · ${sam3Rows.length} 条 SAM3`;
   const rows = [];
   for (const row of validations.slice(-8).reverse()) {
     rows.push({
       label: row.image || "image",
       meta: `目标 ${row.objectCount} · 坏框 ${row.badCount}`,
       tone: row.badCount ? "warn" : "ok",
+    });
+  }
+  for (const row of sam3Rows.slice(-6).reverse()) {
+    const errors = Array.isArray(row.errors) ? row.errors : [];
+    const errorText = errors.map((item) => item.error || "").filter(Boolean).join(" | ");
+    rows.push({
+      label: `${row.image || "image"} SAM3`,
+      meta: errorText || `${row.backend || row.requested_backend || "auto"} · raw ${row.raw_count || 0} · kept ${row.candidate_count || 0}`,
+      tone: errorText ? "warn" : "ok",
     });
   }
   for (const row of candidates.slice(-8).reverse()) {
@@ -467,6 +702,12 @@ form.addEventListener("submit", submitJob);
 refreshBtn.addEventListener("click", () => fetchJob(activeJobId));
 detectModelsBtn.addEventListener("click", detectModels);
 endpointInput.addEventListener("input", scheduleModelProbe);
+sam3PresetBtn.addEventListener("click", applySam31Preset);
+sam3DetectBtn.addEventListener("click", detectSam3Config);
+["sam3ModelPath", "sam3TokenizerPath", "sam3Backend", "sam3Device", "sam3RemoteUrl"].forEach((name) => {
+  form.elements[name].addEventListener("input", scheduleSam3Probe);
+  form.elements[name].addEventListener("change", scheduleSam3Probe);
+});
 resultSelect.addEventListener("change", () => {
   currentResultKey = resultSelect.value;
   const job = jobs.get(activeJobId);
@@ -482,14 +723,42 @@ form.querySelectorAll(".mode-row label").forEach((label) => {
   });
 });
 form.querySelectorAll("input[name='sourceMode']").forEach((input) => input.addEventListener("change", setMode));
-["imagePath", "imageDir", "referenceImagePaths", "referenceImageDir"].forEach((name) => {
-  form.elements[name].addEventListener("input", debouncePreview);
+[
+  ["imagePath", MEMORY_KEYS.sourceImagePath],
+  ["imageDir", MEMORY_KEYS.sourceImageDir],
+  ["referenceImagePaths", MEMORY_KEYS.referenceImagePaths],
+  ["referenceImageDir", MEMORY_KEYS.referenceImageDir],
+].forEach(([name, key]) => {
+  form.elements[name].addEventListener("input", () => {
+    rememberPathField(name, key);
+    debouncePreview();
+  });
 });
-form.elements.sourceUpload.addEventListener("change", updatePreviews);
-form.elements.referenceUploads.addEventListener("change", updatePreviews);
+sourceUploadBtn.addEventListener("click", () => {
+  chooseFilesWithSeparateMemory({
+    kind: "source",
+    multiple: false,
+  });
+});
+referenceUploadBtn.addEventListener("click", () => {
+  chooseFilesWithSeparateMemory({
+    kind: "reference",
+    multiple: true,
+  });
+});
+form.elements.sourceUpload.addEventListener("change", () => {
+  rememberUploadNames(form.elements.sourceUpload, MEMORY_KEYS.sourceUploadNames, sourceUploadMemory, "未选择单图");
+  updatePreviews();
+});
+form.elements.referenceUploads.addEventListener("change", () => {
+  rememberUploadNames(form.elements.referenceUploads, MEMORY_KEYS.referenceUploadNames, referenceUploadMemory, "未选择参考图");
+  updatePreviews();
+});
 
 setMode();
+restorePathMemories();
 fetchHealth();
 detectModels();
+detectSam3Config();
 fetchJobs();
 updatePreviews();

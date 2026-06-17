@@ -66,7 +66,9 @@
           </label>
           <label class="field file-field">
             <span>或上传单图</span>
-            <input name="sourceUpload" type="file" accept="image/*" />
+            <button id="sourceUploadBtn" class="ghost file-button" type="button">选择单图</button>
+            <input class="native-file-input" name="sourceUpload" type="file" accept="image/*" />
+            <small id="sourceUploadMemory" class="upload-memory">未选择单图</small>
           </label>
         </div>
 
@@ -84,7 +86,9 @@
           </label>
           <label class="field file-field">
             <span>上传参考图</span>
-            <input name="referenceUploads" type="file" accept="image/*" multiple />
+            <button id="referenceUploadBtn" class="ghost file-button" type="button">选择参考图</button>
+            <input class="native-file-input" name="referenceUploads" type="file" accept="image/*" multiple />
+            <small id="referenceUploadMemory" class="upload-memory">未选择参考图</small>
           </label>
           <label class="field span-2">
             <span>参考图文件夹</span>
@@ -115,8 +119,8 @@
               <textarea name="sceneHint" rows="2">Coastal UAV view. Accept only visible tanks or armored tracked vehicles on land when the marked rectangle covers the vehicle body itself; reject sea, waves, surf line, beach texture, roads, smoke, shadows, tracks, and nearby-but-outside vehicles.</textarea>
             </label>
             <label class="field">
-              <span>目标描述</span>
-              <input name="targetDescription" value="tank or armored tracked vehicle on land" />
+              <span>检测目标提示词</span>
+              <input name="targetDescription" value="tank" placeholder="例如：tank" />
             </label>
             <label class="field">
               <span>排除描述</span>
@@ -136,7 +140,7 @@
             </label>
             <label class="field compact">
               <span>最多目标</span>
-              <input name="maxObjects" type="number" min="1" value="2" />
+              <input name="maxObjects" type="number" min="1" value="5" />
             </label>
             <label class="field compact">
               <span>置信度</span>
@@ -148,11 +152,83 @@
             </label>
           </div>
           <div class="toggle-grid">
+            <label><input type="checkbox" name="angleLabels" />输出角度标签</label>
+            <label class="tile-number">垂直角 <input name="angleVertical" type="number" min="0" max="89" value="60" /></label>
             <label><input type="checkbox" name="coastalLandPrior" checked />海岸陆地先验</label>
             <label><input type="checkbox" name="darkLandCandidates" checked />暗色小目标候选</label>
+            <label><input type="checkbox" name="sam3Candidates" checked />SAM3 精细候选</label>
             <label><input type="checkbox" name="tileProposals" />Tile 提议增强</label>
             <label class="tile-number">Tile 调用 <input name="maxTileCalls" type="number" min="1" value="12" /></label>
             <label class="tile-number">Tile 候选 <input name="maxTileProposals" type="number" min="1" value="24" /></label>
+          </div>
+          <div class="sam3-panel">
+            <div class="sam3-config-bar">
+              <div>
+                <strong>SAM3.1 候选框配置</strong>
+                <span id="sam3ConfigStatus">未检测</span>
+              </div>
+              <div class="sam3-actions">
+                <button id="sam3PresetBtn" class="ghost" type="button">套用 SAM3.1 ONNX</button>
+                <button id="sam3DetectBtn" class="ghost" type="button">检测 SAM3.1</button>
+              </div>
+            </div>
+            <div id="sam3ConfigReport" class="sam3-report" aria-live="polite"></div>
+          </div>
+          <div class="form-grid sam3-grid">
+            <label class="field span-2">
+              <span>SAM3 模型路径</span>
+              <input name="sam3ModelPath" value="G:\AI\llama-server\models\sam3.1-onnx-fp16" autocomplete="off" />
+            </label>
+            <label class="field span-2">
+              <span>SAM3 tokenizer 路径</span>
+              <input name="sam3TokenizerPath" value="G:\AI\llama-server\models\sam3-nvfp4" autocomplete="off" />
+            </label>
+            <label class="field compact">
+              <span>SAM3 后端</span>
+              <select name="sam3Backend">
+                <option value="auto" selected>auto</option>
+                <option value="onnx">onnx</option>
+                <option value="transformers">transformers</option>
+                <option value="mlx">mlx-vlm</option>
+                <option value="remote">remote</option>
+              </select>
+            </label>
+            <label class="field span-2">
+              <span>远程 SAM3 接口</span>
+              <input name="sam3RemoteUrl" placeholder="例如：http://server:8000/sam3/predict" autocomplete="off" />
+            </label>
+            <label class="field span-2">
+              <span>SAM3 提示词</span>
+              <input name="sam3Prompt" placeholder="留空则使用检测目标提示词" autocomplete="off" />
+            </label>
+            <label class="field compact">
+              <span>SAM3 设备</span>
+              <input name="sam3Device" value="auto" autocomplete="off" />
+            </label>
+            <label class="field compact">
+              <span>SAM3 分数</span>
+              <input name="sam3ScoreThreshold" type="number" min="0" max="1" step="0.01" value="0.40" />
+            </label>
+            <label class="field compact">
+              <span>掩码阈值</span>
+              <input name="sam3MaskThreshold" type="number" min="0" max="1" step="0.01" value="0.50" />
+            </label>
+            <label class="field compact">
+              <span>SAM3 候选</span>
+              <input name="sam3MaxCandidates" type="number" min="1" value="80" />
+            </label>
+            <label class="field compact">
+              <span>SAM3 缩放</span>
+              <input name="sam3CandidateScale" type="number" min="1" max="2" step="0.01" value="1.03" />
+            </label>
+            <label class="field compact">
+              <span>最大面积</span>
+              <input name="sam3MaxBoxAreaFrac" type="number" min="0.001" max="1" step="0.001" value="0.08" />
+            </label>
+            <label class="field checkbox-field">
+              <span>下载缺失文件</span>
+              <label><input type="checkbox" name="sam3AllowDownload" />允许 transformers 在线补文件</label>
+            </label>
           </div>
         </details>
       </form>
